@@ -11,12 +11,31 @@ BEGIN_DEPLIST()
     ADD_DEPENDENCY_VER(net.rusjj.aml, 1.0.0.6)
 END_DEPLIST()
 
+// CRGBA must match libGTASA's (GTA SA 2.10 arm64) calling convention.
+//
+// Crash evidence (SetDropColor +4, fault 0xDC000000 == CRGBA(0,0,0,220) as a
+// 32-bit word): the game dereferences the first argument register as a pointer.
+// So CRGBA is "non-trivial for the purposes of calls" in the game's headers and
+// is passed by *invisible reference* (pointer to a caller-allocated copy), per
+// the Itanium C++ ABI. With a trivially-copyable struct we would pass the raw
+// 4-byte value instead and the game would dereference the colour as an address.
+//
+// A user-provided copy constructor makes our type non-trivial for calls too, so
+// clang emits the same "pass a pointer" sequence. Memory layout stays 4 bytes.
 struct CRGBA
 {
     uint8_t r, g, b, a;
-    CRGBA(uint8_t red = 255, uint8_t green = 255, uint8_t blue = 255, uint8_t alpha = 255)
+
+    CRGBA() : r(255), g(255), b(255), a(255) {}
+    CRGBA(uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha = 255)
         : r(red), g(green), b(blue), a(alpha) {}
+
+    // Deliberately user-provided (not "= default"): this is what forces the
+    // by-invisible-reference parameter ABI. Do not "simplify" it away.
+    CRGBA(const CRGBA& o) : r(o.r), g(o.g), b(o.b), a(o.a) {}
 };
+
+static_assert(sizeof(CRGBA) == 4, "CRGBA must stay 4 bytes (r,g,b,a)");
 
 // GTA:SA CFont function pointers
 static void (*FontSetOrientation)(uint8_t) = nullptr;
