@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <ctime>
 
-MYMODCFG(net.gtasa.fpsmonitor, GTA SA FPS Monitor, 1.1, Custom)
+MYMODCFG(net.gtasa.fpsmonitor, GTA SA FPS Monitor, 1.2, Custom)
 BEGIN_DEPLIST()
     ADD_DEPENDENCY_VER(net.rusjj.aml, 1.0.0.6)
 END_DEPLIST()
@@ -53,22 +53,21 @@ static void (*FontPrintString)(float, float, uint16_t*) = nullptr;
 static void (*AsciiToGxtChar)(const char*, uint16_t*) = nullptr;
 static void (*RenderFontBuffer)() = nullptr;
 
-// Render-surface width in the same pixel space CFont::PrintString uses.
-// On the 2.10 arm64 build the font coordinates are plain screen pixels
-// (verified on-device: PosX/PosY = 25 put the text ~25 px from the corner).
-static int* g_pScreenWidth = nullptr;
-
+// NOTE on coordinates: CFont::PrintString uses plain screen pixels on this
+// build, but RsGlobal.maximumWidth reports the (lower) 3D render width, e.g.
+// 2034 on a 2560 px screen. Using it for centring put the text left of centre,
+// so the HUD width is a config value instead.
 // Configurable settings (saved to net.gtasa.fpsmonitor.ini)
 static bool  g_Enabled       = true;
 static bool  g_ShowFrameTime = true;
-static bool  g_Background    = true;   // black box behind the text
+static bool  g_Background    = false;  // CFont's box spans the whole wrap width
 static float g_PosX          = -1.0f;  // < 0 => horizontally centred
 static float g_PosY          = 35.0f;
 static float g_Scale         = 2.8f;
 static int   g_RefreshMs     = 250;
+static float g_ScreenWidth   = 2560.0f; // HUD pixel width used for centring
 
-static const int kConfigVersion = 2;
-static const float kFallbackScreenWidth = 1280.0f; // half of a 2560 px surface
+static const int kConfigVersion = 3;
 
 // FPS measurement state
 static double   g_LastSampleTime = 0.0;
@@ -82,16 +81,6 @@ static double GetMonotonicSeconds()
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
-}
-
-static int GetScreenWidth()
-{
-    if (g_pScreenWidth)
-    {
-        const int w = *g_pScreenWidth;
-        if (w > 100 && w < 20000) return w;
-    }
-    return 0;
 }
 
 static void UpdateFPS()
@@ -146,17 +135,18 @@ static void DrawFPSOverlay()
     uint16_t gxtText[64] = {0};
     AsciiToGxtChar(g_DisplayText, gxtText);
 
-    const int screenW = GetScreenWidth();
+    const float screenW = (g_ScreenWidth > 100.0f) ? g_ScreenWidth : 2560.0f;
     const bool centre = (g_PosX < 0.0f);
-    const float posX = centre ? ((screenW > 0) ? screenW * 0.5f : kFallbackScreenWidth)
-                              : g_PosX;
+    const float posX = centre ? (screenW * 0.5f) : g_PosX;
 
+    // CFont's background box is stretched to the wrap width, i.e. it becomes a
+    // full-width grey bar rather than a tight label box - off by default.
     if (FontSetBackground)         FontSetBackground(g_Background ? 1 : 0, 1);
     if (FontSetProportional)       FontSetProportional(1);
     if (FontSetStyle)              FontSetStyle(1);
     // 1 = left aligned, 2 = centred (classic SA font alignment enum)
     if (FontSetOrientation)        FontSetOrientation(centre ? 2 : 1);
-    if (FontSetWrapx)              FontSetWrapx(screenW > 0 ? static_cast<float>(screenW) : 4000.0f);
+    if (FontSetWrapx)              FontSetWrapx(screenW);
     if (FontSetEdge)               FontSetEdge(1);
     if (FontSetDropShadowPosition) FontSetDropShadowPosition(1);
     if (FontSetDropColor)          FontSetDropColor(CRGBA(0, 0, 0, 220));
@@ -190,20 +180,32 @@ ON_MOD_LOAD()
     ConfigEntry* eVersion    = cfg->Bind("ConfigVersion",    0,     "Meta");
     ConfigEntry* eEnabled    = cfg->Bind("Enabled",          true,  "Settings");
     ConfigEntry* eFrameTime  = cfg->Bind("ShowFrameTime",    true,  "Settings");
-    ConfigEntry* eBackground = cfg->Bind("Background",       true,  "Settings");
+    ConfigEntry* eBackground = cfg->Bind("Background",       false, "Settings");
     ConfigEntry* ePosX       = cfg->Bind("PosX",             -1.0f, "Settings");
     ConfigEntry* ePosY       = cfg->Bind("PosY",             35.0f, "Settings");
     ConfigEntry* eScale      = cfg->Bind("Scale",            2.8f,  "Settings");
     ConfigEntry* eRefresh    = cfg->Bind("RefreshIntervalMs", 250,  "Settings");
+    ConfigEntry* eScreenW    = cfg->Bind("ScreenWidth",      2560.0f, "Settings");
 
-    if (eVersion->GetInt() < kConfigVersion)
+    const int ver = eVersion->GetInt();
+    if (ver < 2)
     {
+        // v1: Scale=0.55 / PosX=PosY=25 => ~8 px tall text on top of the radar.
         eScale->SetFloat(2.8f);
         ePosX->SetFloat(-1.0f);
         ePosY->SetFloat(35.0f);
-        eBackground->SetBool(true);
+    }
+    if (ver < 3)
+    {
+        // v2: background box turned into a full-width grey bar, and centring used
+        // the 3D render width instead of the HUD width.
+        eBackground->SetBool(false);
+        eScreenW->SetFloat(2560.0f);
+    }
+    if (ver < kConfigVersion)
+    {
         eVersion->SetInt(kConfigVersion);
-        logger->Info("Config migrated to v%d (bigger font, centred, background box)", kConfigVersion);
+        logger->Info("Config migrated to v%d (no background bar, HUD-width centring)", kConfigVersion);
     }
 
     g_Enabled       = eEnabled->GetBool();
@@ -213,6 +215,7 @@ ON_MOD_LOAD()
     g_PosY          = ePosY->GetFloat();
     g_Scale         = eScale->GetFloat();
     g_RefreshMs     = eRefresh->GetInt();
+    g_ScreenWidth   = eScreenW->GetFloat();
     if (g_RefreshMs < 50) g_RefreshMs = 50;
     if (g_Scale <= 0.0f) g_Scale = 2.8f;
     cfg->Save();
@@ -240,9 +243,8 @@ ON_MOD_LOAD()
     SET_TO(AsciiToGxtChar,            aml->GetSym(hGTASA, "_Z14AsciiToGxtCharPKcPt"));
     SET_TO(RenderFontBuffer,          aml->GetSym(hGTASA, "_ZN5CFont16RenderFontBufferEv"));
 
-    // Optional: used only to centre the text; a fallback is used if absent.
-    g_pScreenWidth = (int*)aml->GetSym(hGTASA, "_ZN8RsGlobal13maximumWidthE");
-    logger->Info("Screen width source: %s", g_pScreenWidth ? "RsGlobal.maximumWidth" : "fallback 1280");
+    logger->Info("Overlay: scale=%.2f posX=%.0f posY=%.0f hudWidth=%.0f bg=%d",
+                 g_Scale, g_PosX, g_PosY, g_ScreenWidth, g_Background ? 1 : 0);
 
     if (!FontPrintString || !AsciiToGxtChar || !RenderFontBuffer)
     {

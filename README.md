@@ -29,11 +29,25 @@
 首次运行游戏后，插件会在 AML 的 `configs` 目录生成配置文件，可按需修改：
 
 ```ini
+[Meta]
+ConfigVersion=3
+
 [Settings]
 Enabled=1
 ShowFrameTime=1
-PosX=25.0
-PosY=25.0
-Scale=0.55
+Background=0
+PosX=-1
+PosY=35
+Scale=2.8
+ScreenWidth=2560
 RefreshIntervalMs=250
 ```
+
+说明（这些值都是**屏幕像素**，不是虚拟单位）：
+
+- `Scale`：字号。`0.55` 约 8px 高，`2.8` 约 40px 高（手机高清屏建议 2.5~3.2）。
+- `PosX`：`-1` = 按 `ScreenWidth` 自动居中；填具体数值则左对齐到该 x。
+- `PosY`：文字距顶部像素。
+- `ScreenWidth`：HUD 的像素宽度，用于居中。注意 `RsGlobal.maximumWidth` 给的是 3D 渲染宽度（比 HUD 小），不能拿来居中。
+- `Background`：`1` 会调用 `CFont::SetBackground`，但该背景框会按换行宽度横向铺满整行（变成一条灰带），所以默认 `0`。
+
