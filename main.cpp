@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <ctime>
 
-MYMODCFG(net.gtasa.fpsmonitor, GTA SA FPS Monitor, 1.0, Custom)
+MYMODCFG(net.gtasa.fpsmonitor, GTA SA FPS Monitor, 1.1, Custom)
 BEGIN_DEPLIST()
     ADD_DEPENDENCY_VER(net.rusjj.aml, 1.0.0.6)
 END_DEPLIST()
@@ -53,13 +53,22 @@ static void (*FontPrintString)(float, float, uint16_t*) = nullptr;
 static void (*AsciiToGxtChar)(const char*, uint16_t*) = nullptr;
 static void (*RenderFontBuffer)() = nullptr;
 
+// Render-surface width in the same pixel space CFont::PrintString uses.
+// On the 2.10 arm64 build the font coordinates are plain screen pixels
+// (verified on-device: PosX/PosY = 25 put the text ~25 px from the corner).
+static int* g_pScreenWidth = nullptr;
+
 // Configurable settings (saved to net.gtasa.fpsmonitor.ini)
 static bool  g_Enabled       = true;
 static bool  g_ShowFrameTime = true;
-static float g_PosX          = 25.0f;
-static float g_PosY          = 25.0f;
-static float g_Scale         = 0.55f;
+static bool  g_Background    = true;   // black box behind the text
+static float g_PosX          = -1.0f;  // < 0 => horizontally centred
+static float g_PosY          = 35.0f;
+static float g_Scale         = 2.8f;
 static int   g_RefreshMs     = 250;
+
+static const int kConfigVersion = 2;
+static const float kFallbackScreenWidth = 1280.0f; // half of a 2560 px surface
 
 // FPS measurement state
 static double   g_LastSampleTime = 0.0;
@@ -73,6 +82,16 @@ static double GetMonotonicSeconds()
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+}
+
+static int GetScreenWidth()
+{
+    if (g_pScreenWidth)
+    {
+        const int w = *g_pScreenWidth;
+        if (w > 100 && w < 20000) return w;
+    }
+    return 0;
 }
 
 static void UpdateFPS()
@@ -127,11 +146,17 @@ static void DrawFPSOverlay()
     uint16_t gxtText[64] = {0};
     AsciiToGxtChar(g_DisplayText, gxtText);
 
-    if (FontSetBackground)         FontSetBackground(0, 0);
+    const int screenW = GetScreenWidth();
+    const bool centre = (g_PosX < 0.0f);
+    const float posX = centre ? ((screenW > 0) ? screenW * 0.5f : kFallbackScreenWidth)
+                              : g_PosX;
+
+    if (FontSetBackground)         FontSetBackground(g_Background ? 1 : 0, 1);
     if (FontSetProportional)       FontSetProportional(1);
     if (FontSetStyle)              FontSetStyle(1);
-    if (FontSetOrientation)        FontSetOrientation(1); // Left align
-    if (FontSetWrapx)              FontSetWrapx(1200.0f);
+    // 1 = left aligned, 2 = centred (classic SA font alignment enum)
+    if (FontSetOrientation)        FontSetOrientation(centre ? 2 : 1);
+    if (FontSetWrapx)              FontSetWrapx(screenW > 0 ? static_cast<float>(screenW) : 4000.0f);
     if (FontSetEdge)               FontSetEdge(1);
     if (FontSetDropShadowPosition) FontSetDropShadowPosition(1);
     if (FontSetDropColor)          FontSetDropColor(CRGBA(0, 0, 0, 220));
@@ -140,7 +165,7 @@ static void DrawFPSOverlay()
     if (FontSetScale1)             FontSetScale1(g_Scale);
     else if (FontSetScale2)        FontSetScale2(g_Scale, g_Scale * 1.4f);
 
-    FontPrintString(g_PosX, g_PosY, gxtText);
+    FontPrintString(posX, g_PosY, gxtText);
     RenderFontBuffer();
 }
 
@@ -158,15 +183,41 @@ ON_MOD_LOAD()
 {
     logger->SetTag("FPSMonitor");
 
-    // Load or create INI configuration
-    g_Enabled       = cfg->GetBool("Enabled", true, "Settings");
-    g_ShowFrameTime = cfg->GetBool("ShowFrameTime", true, "Settings");
-    g_PosX          = cfg->GetFloat("PosX", 25.0f, "Settings");
-    g_PosY          = cfg->GetFloat("PosY", 25.0f, "Settings");
-    g_Scale         = cfg->GetFloat("Scale", 0.55f, "Settings");
-    g_RefreshMs     = cfg->GetInt("RefreshIntervalMs", 250, "Settings");
+    // ---- configuration -------------------------------------------------
+    // v1 shipped Scale=0.55 at PosX/PosY=25, which is ~8 px tall on a modern
+    // high-DPI screen (font coordinates are pixels on this build) and sits on
+    // top of the radar. Migrate existing installs once to the readable layout.
+    ConfigEntry* eVersion    = cfg->Bind("ConfigVersion",    0,     "Meta");
+    ConfigEntry* eEnabled    = cfg->Bind("Enabled",          true,  "Settings");
+    ConfigEntry* eFrameTime  = cfg->Bind("ShowFrameTime",    true,  "Settings");
+    ConfigEntry* eBackground = cfg->Bind("Background",       true,  "Settings");
+    ConfigEntry* ePosX       = cfg->Bind("PosX",             -1.0f, "Settings");
+    ConfigEntry* ePosY       = cfg->Bind("PosY",             35.0f, "Settings");
+    ConfigEntry* eScale      = cfg->Bind("Scale",            2.8f,  "Settings");
+    ConfigEntry* eRefresh    = cfg->Bind("RefreshIntervalMs", 250,  "Settings");
+
+    if (eVersion->GetInt() < kConfigVersion)
+    {
+        eScale->SetFloat(2.8f);
+        ePosX->SetFloat(-1.0f);
+        ePosY->SetFloat(35.0f);
+        eBackground->SetBool(true);
+        eVersion->SetInt(kConfigVersion);
+        logger->Info("Config migrated to v%d (bigger font, centred, background box)", kConfigVersion);
+    }
+
+    g_Enabled       = eEnabled->GetBool();
+    g_ShowFrameTime = eFrameTime->GetBool();
+    g_Background    = eBackground->GetBool();
+    g_PosX          = ePosX->GetFloat();
+    g_PosY          = ePosY->GetFloat();
+    g_Scale         = eScale->GetFloat();
+    g_RefreshMs     = eRefresh->GetInt();
+    if (g_RefreshMs < 50) g_RefreshMs = 50;
+    if (g_Scale <= 0.0f) g_Scale = 2.8f;
     cfg->Save();
 
+    // ---- game symbols --------------------------------------------------
     void* hGTASA = aml->GetLibHandle("libGTASA.so");
     if (!hGTASA)
     {
@@ -188,6 +239,10 @@ ON_MOD_LOAD()
     SET_TO(FontPrintString,           aml->GetSym(hGTASA, "_ZN5CFont11PrintStringEffPt"));
     SET_TO(AsciiToGxtChar,            aml->GetSym(hGTASA, "_Z14AsciiToGxtCharPKcPt"));
     SET_TO(RenderFontBuffer,          aml->GetSym(hGTASA, "_ZN5CFont16RenderFontBufferEv"));
+
+    // Optional: used only to centre the text; a fallback is used if absent.
+    g_pScreenWidth = (int*)aml->GetSym(hGTASA, "_ZN8RsGlobal13maximumWidthE");
+    logger->Info("Screen width source: %s", g_pScreenWidth ? "RsGlobal.maximumWidth" : "fallback 1280");
 
     if (!FontPrintString || !AsciiToGxtChar || !RenderFontBuffer)
     {
