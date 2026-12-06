@@ -41,13 +41,14 @@ jobs:
           rm -f ndk.zip
           echo "ANDROID_NDK_HOME=$PWD/android-ndk-r24" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$PWD/android-ndk-r24" >> "$GITHUB_ENV"
+          echo "$PWD/android-ndk-r24" >> "$GITHUB_PATH"
           ls "$PWD/android-ndk-r24/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++"
           cat "$PWD/android-ndk-r24/source.properties"
 
       - name: Compile libFPSMonitor.so (armeabi-v7a + arm64-v8a)
         run: |
           set -e
-          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk
+          "$ANDROID_NDK_HOME/ndk-build" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk
           echo "--- build output ---"
           find libs -type f -name '*.so' -print
           READELF=$(ls "${ANDROID_NDK_HOME}"/toolchains/llvm/prebuilt/*/bin/llvm-readelf | head -1)
