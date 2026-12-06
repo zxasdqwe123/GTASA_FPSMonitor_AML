@@ -132,7 +132,10 @@ DECL_HOOKv(CHud_Draw)
     DrawFPSOverlay();
 }
 
-extern "C" void OnModLoad()
+// NOTE: must use ON_MOD_LOAD() (adds JNIEXPORT / default visibility).
+// A plain `extern "C" void OnModLoad()` becomes hidden under -fvisibility=hidden,
+// and AML resolves the entry point with dlsym(handle, "OnModLoad").
+ON_MOD_LOAD()
 {
     logger->SetTag("FPSMonitor");
 

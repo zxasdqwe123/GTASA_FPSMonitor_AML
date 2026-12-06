@@ -45,10 +45,19 @@ jobs:
           ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk
           echo "--- build output ---"
           find libs -type f -name '*.so' -print
-          echo "--- ELF headers ---"
+          READELF=$(ls "${ANDROID_NDK_HOME}"/toolchains/llvm/prebuilt/*/bin/llvm-readelf | head -1)
+          echo "--- ELF headers + AML entry points ---"
           for f in $(find libs -type f -name '*.so'); do
             file "$f"
-            ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf -h "$f" | grep -E 'Class|Machine|Type' || true
+            "$READELF" -h "$f" | grep -E 'Class|Machine|Type' || true
+            for sym in OnModLoad __GetModInfo __GetDepsList; do
+              if "$READELF" --dyn-syms --wide "$f" | awk '{print $8}' | grep -qx "$sym"; then
+                echo "  exported: $sym"
+              else
+                echo "  MISSING EXPORT: $sym in $f"
+                exit 1
+              fi
+            done
           done
 
       - name: Upload compiled .so artifacts
