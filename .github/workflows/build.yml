@@ -1,0 +1,59 @@
+name: Build GTA SA FPSMonitor (.so)
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Pinned AML commit: the SDK header layout was verified at this revision
+  AML_COMMIT: 89abad3c51eb0a8031ac358ff3bce2c38c18ff9c
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch AndroidModLoader (AML) SDK headers
+        run: |
+          set -e
+          curl -sSL -o aml.zip "https://github.com/RusJJ/AndroidModLoader/archive/${AML_COMMIT}.zip"
+          unzip -q aml.zip
+          mkdir -p include
+          mv AndroidModLoader-*/mod include/mod
+          rm -rf AndroidModLoader-* aml.zip
+          echo "--- headers ---"
+          ls include/mod
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r24
+          local-cache: true
+
+      - name: Compile libFPSMonitor.so (armeabi-v7a + arm64-v8a)
+        run: |
+          set -e
+          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk
+          echo "--- build output ---"
+          find libs -type f -name '*.so' -print
+          echo "--- ELF headers ---"
+          for f in $(find libs -type f -name '*.so'); do
+            file "$f"
+            ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf -h "$f" | grep -E 'Class|Machine|Type' || true
+          done
+
+      - name: Upload compiled .so artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: libFPSMonitor-so
+          path: libs/**/*.so
+          if-no-files-found: error
